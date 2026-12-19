@@ -1,7 +1,4 @@
-"""Opt-in worker: processes queued tasks using local Ollama only.
-
-No code execution, filesystem tools, GitHub writes or cloud fallback.
-"""
+"""Local text-only multi-agent worker; no code execution or network exposure."""
 import json
 import os
 import sys
@@ -11,15 +8,13 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from services.api.storage import claim_task, finish_task
+from services.worker.agents import run_pipeline
 
 OLLAMA_URL = os.getenv("PIXELAGENT_OLLAMA_URL", "http://127.0.0.1:11434")
 MODEL = os.getenv("PIXELAGENT_OLLAMA_MODEL", "qwen2.5:3b")
 POLL_SECONDS = max(1, int(os.getenv("PIXELAGENT_POLL_SECONDS", "5")))
 
-def ask_ollama(task):
-    prompt = ("És Nexus, assistente de engenharia de software. Responde em português. "
-              "Produz apenas análise e recomendações textuais; não afirmes ter alterado ficheiros.\n\n"
-              f"Tarefa: {task['title']}\nDescrição: {task['description']}")
+def ask_ollama(agent_id, prompt):
     payload = json.dumps({"model": MODEL, "prompt": prompt, "stream": False}).encode("utf-8")
     request = Request(OLLAMA_URL.rstrip("/") + "/api/generate", data=payload,
                       headers={"Content-Type": "application/json"}, method="POST")
@@ -27,21 +22,22 @@ def ask_ollama(task):
         result = json.load(response)
     answer = result.get("response", "").strip()
     if not answer:
-        raise RuntimeError("Ollama returned an empty response")
+        raise RuntimeError(f"Ollama returned an empty response for {agent_id}")
     return answer
 
 def run_once():
-    task = claim_task()
+    task = claim_task(agent_id="orion")
     if task is None:
         return False
     try:
-        finish_task(task["id"], "completed", result=ask_ollama(task))
+        history = run_pipeline(task, ask_ollama)
+        finish_task(task["id"], "completed", result=json.dumps(history, ensure_ascii=False))
     except Exception as exc:
         finish_task(task["id"], "failed", error=f"{type(exc).__name__}: {exc}")
     return True
 
 if __name__ == "__main__":
-    print(f"PixelAgent worker started. Ollama model={MODEL}. Ctrl+C to stop.")
+    print(f"PixelAgent multi-agent worker started. Model={MODEL}. Ctrl+C to stop.")
     try:
         while True:
             if not run_once():
